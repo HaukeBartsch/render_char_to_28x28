@@ -4,7 +4,7 @@ This program uses the freetype library and gdcm to render lines of characters in
 
 ![Example](images/example.png)
 
-The output generates two folders with numbered files. One folder contains copies of input images and the second folder contains the same images with random text placed on them. The location of each line of text placed on each image is stored in a file called boundingBoxes.json.
+The output generates two folders with numbered files. One folder (without_text) contains the input images after the random contrast change, the second folder (with_text) contains the same images with random text placed on them. The two images of a pair differ only in the text. The location of each line of text placed on each image is stored in a file called boundingBoxes.json.
 
 In order to control the generation of images a json control file is used. The file mimics some usual placements of text on medical images. This includes text in the 4 corners of the image and some short text in the middle. The file also specifies different fonts that should be used as well as font sizes.
 
@@ -208,25 +208,56 @@ In order to control the generation of images a json control file is used. The fi
   }
 }
 ```
+### Text layout, text types and multi-line blocks
+
+The text drawing is in `text_scene.h` (the file header describes every option). In addition to the keys above:
+
+- **`logic.font_selection`**: `"image"` (default, one font for the whole image as before), `"placement"` (one font per placement or block) or `"line"` (one font per line).
+- **`logic.size_rules`**: `[{"max_side": 192, "sizes": [4, 4.5, 5, 5.5, 6]}, ...]`: images whose longer side is at most `max_side` (first matching rule) take every font size from this list (small images such as 128 × 128 PET carry small but readable text). Bitmap fonts are then only chosen if they have a strike close to the size.
+- Lines that would be drawn over text of an earlier placement are left out.
+- **`logic.min_contrast`**: if the pen differs from the mean background under the text by less than this fraction of the image range, the pen moves to the other side of the background, so no text is drawn invisibly (default 0).
+- **Font entries:** `"bold": true` marks fonts for headings. Bitmap fonts with fixed sizes (`.otb`, `.pcf.gz`, e.g. terminus or the X11 misc-fixed fonts) use the size closest to the requested one.
+- **Placements of kind `"lines"`** (the default): lines at an anchor as before. New keys:
+  - `align`: `left`, `right`, `center` or `auto`. A list picks one at random. Right corners use `"right"`, so the text ends at the image edge.
+  - `transforms`: `none`, `rot90`, `rot180`, `rot270` or `mirror`; vertical text and mirrored lead markers.
+  - `tilt`, `tilt-angle`: probability that a line is also rotated by a small angle, the angle range in degrees `[min, max]` (random sign; default `[3, 30]`); slanted initials and lead markers. The ground truth box is the axis-aligned box of the rotated text, the box field `angle` the angle.
+  - `scatter`: `true` gives every line its own random position in the `x`/`y` ranges, its own alignment and transform; lines do not overlap text drawn before and stay inside the image (text anywhere in the image, not only at anchors).
+  - `antialias`: the probability of anti-aliased text. Otherwise the text is drawn with hard pixel edges, as on many modality consoles.
+  - `probability` (the chance that a placement is used at all), `colors` (names of the color sets to use) and `sizes`.
+- **Placements of kind `"block"`:** rectangles filled with multi-line text, as on report pages, web pages and the panels of analysis software stored as screen captures, or measurement boxes on images.
+  - Layouts `paragraph`, `list`, `table` (2–n columns, optional header row and rules between rows) and `labels` (key/value pairs).
+  - Optional heading in a larger or bold font, frame, padding and line spacing.
+  - A block is only placed where it does not cover text drawn before.
+- **`types`:** text that looks real instead of random characters.
+  - `"generator"`: a pattern or a list of patterns, with `[a-z]` classes, `(a|b)` alternatives, `? * + {n} {n,m}`, `<Type>` references to other types and `\.` literals.
+  - `"choices"`: a list of strings.
+  - `"corpus"`: a text file. Word sequences follow the word pairs of the file, with `"words": [min, max]`.
+  - A placement uses `types` (paragraphs and lists), `key-types`/`value-types` (tables and labels) and `heading-types`. Without types, random characters are drawn as before.
+
+Backgrounds, frames and table rules are drawn into both images of a pair. The text goes only into `with_text`, so the pair differs only in the text. Each text segment (a line or a table cell) is one entry in `boundingBoxes.json`: the box of the pixels that changed, with the text and new fields `placement`, `kind` (`line`, `block_paragraph`, `block_table`, ...), `font`, `font_size`, `transform` and `antialias`. The random contrast change is now chosen for every image, not once per run. Unsigned 16-bit images keep values above 32767.
+
+The RewritePixel evaluation (`RewritePixel/evaluation/make_text_configs.py`) writes three configurations with these options: text on medical images, screen captures of analysis software, and report and web pages.
+
 ### Limitations
 
-The input files are assumed to be grayscale 16bit or 8bit (DICOM, MONOCHROME2). The output can be either DICOM or png (16-bit, grayscale stored as color). The "types" specification in the file above is not yet implemented - only random text is supported currently.
+The input files are assumed to be grayscale 16-bit or 8-bit (DICOM, MONOCHROME2). The output can be either DICOM or png (16-bit, grayscale stored as color). Rotations are multiples of 90 degrees.
 
 
 ## Build the program
 
-The build can be done in a docker container that contains all the required libraries:
+The build can be done in a docker container (Debian 13) that contains all the required libraries. It builds the source in this directory, for arm64 and amd64:
 ```
-docker build -t render_char_to_28x28 build
+docker buildx build --platform linux/amd64,linux/arm64 -f build/Dockerfile -t render_char_to_28x28 --load .
 ```
+The executables `renderText`, `png162dcm` and `pngEnhance` are in `/usr/local/bin`. The container includes about 60 fonts: DejaVu, Liberation, FreeFont, croscore (Arimo, Cousine, Tinos), Carlito, Caladea, Open Sans, Roboto, Lato, Cantarell, URW base35, Hack, Inconsolata, Go, Courier Prime, Noto Mono, and the bitmap fonts terminus and X11 misc-fixed. Font paths in the configuration file have to point to fonts in the container (`/usr/share/fonts/`).
 Once the container is build, run the executable by providing a folder with DICOM data and an output folder. Both can be mounted to your machine with:
 
 ```
 docker run --rm -it \
     -v /input/data/folder:/data \
     -v /output/data/folder:/output \
-    render_char_to_28x28 /bin/bash -c \
-  "/root/render_char_to_28x28/renderText -d /data -s png -o /output -c forwardModel.json -t 1"
+    render_char_to_28x28 \
+  renderText -d /data -e png -o /output -c /usr/local/share/render_char_to_28x28/forwardModel.json -t 1
 ```
 The above will generate one pair of images in png format (16-bit color).
 

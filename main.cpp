@@ -58,6 +58,7 @@
 #include <boost/gil/image_view_factory.hpp>
 
 #include "markov_chain.h"
+#include "text_scene.h"
 using namespace markov_chain_model;
 
 
@@ -238,6 +239,8 @@ std::vector<std::string> listFilesSTD(const std::vector<std::string> &paths, boo
   if (verbose)
     fprintf(stdout, "[Listing file names done. %'5lu files found.]\r", files.size());
 
+  // directory order depends on the file system: sort, so a random seed gives the same images everywhere
+  std::sort(files.begin(), files.end());
   return files;
 }
 
@@ -323,6 +326,28 @@ std::string generateMarkovText(int len, markov_chain &model)
   return aa;
 }
 
+
+// text for text_scene.h
+std::u32string randomTextU32(int len)
+{
+  std::u32string s;
+  for (auto &c : generateRandomText(len))
+    s += c;
+  return s;
+}
+static markov_chain *g_markov = nullptr;
+std::u32string markovTextU32(int len)
+{
+  std::u32string s = scene::toU32(generateMarkovText(len, *g_markov));
+  while (!s.empty() && s.front() == U' ')
+    s.erase(s.begin());
+  if ((int)s.size() > len)
+  {
+    size_t cut = s.find_last_of(U' ', len);
+    s = s.substr(0, (cut != std::u32string::npos && cut > 0) ? cut : len);
+  }
+  return s;
+}
 
 // The idea is to load all the glyphs from a predefined text and check
 // if any one of them is missing. Return the proportion of missing glyphs [0..1].
@@ -858,76 +883,6 @@ int main(int argc, char **argv)
   }
 
   //
-  // next we can look for a random placement
-  //
-  std::vector<std::map<std::string, std::vector<float>>>
-      placements; // if the font has more than one face index
-  if (configFileExists)
-  {
-    pt::read_json(configfile_path.c_str(), root);
-    boost::property_tree::ptree d = root.get_child("logic").get_child("placement");
-    for (const std::pair<std::string, boost::property_tree::ptree> &p : d)
-    {
-      std::map<std::string, std::vector<float>> entry;
-      if (verbose)
-        fprintf(stdout, "  Placement: %s\n", p.first.c_str());
-      auto bounds = p.second.get_child("x").equal_range("");
-      std::vector<float> values;
-      for (auto iter = bounds.first; iter != bounds.second; ++iter)
-      {
-        // fprintf(stdout, "found an x value of %s\n",
-        // iter->second.get_value<std::string>().c_str());
-        values.push_back(iter->second.get_value<float>());
-      }
-      entry.insert(std::pair<std::string, std::vector<float>>("x", values));
-
-      auto bounds2 = p.second.get_child("y").equal_range("");
-      std::vector<float> values2;
-      for (auto iter2 = bounds2.first; iter2 != bounds2.second; ++iter2)
-      {
-        // fprintf(stdout, "found an x value of %s\n",
-        // iter2->second.get_value<std::string>().c_str());
-        values2.push_back(iter2->second.get_value<float>());
-      }
-      entry.insert(std::pair<std::string, std::vector<float>>("y", values2));
-
-      auto bounds3 = p.second.get_child("repeat-spacing").equal_range("");
-      std::vector<float> values3;
-      for (auto iter3 = bounds3.first; iter3 != bounds3.second; ++iter3)
-      {
-        // fprintf(stdout, "found an x value of %s\n",
-        // iter2->second.get_value<std::string>().c_str());
-        values3.push_back(iter3->second.get_value<float>());
-      }
-      entry.insert(std::pair<std::string, std::vector<float>>("repeat-spacing", values3));
-
-      auto bounds4 = p.second.get_child("how-many").equal_range("");
-      std::vector<float> values4;
-      for (auto iter4 = bounds4.first; iter4 != bounds4.second; ++iter4)
-      {
-        // fprintf(stdout, "found an x value of %s\n",
-        // iter2->second.get_value<std::string>().c_str());
-        values4.push_back(iter4->second.get_value<float>());
-      }
-      entry.insert(std::pair<std::string, std::vector<float>>("how-many", values4));
-
-      auto bounds5 = p.second.get_child("lengths").equal_range("");
-      std::vector<float> values5;
-      for (auto iter5 = bounds5.first; iter5 != bounds5.second; ++iter5)
-      {
-        // fprintf(stdout, "found an x value of %s\n",
-        // iter2->second.get_value<std::string>().c_str());
-        values5.push_back(iter5->second.get_value<float>());
-      }
-      entry.insert(std::pair<std::string, std::vector<float>>("lengths", values5));
-
-      placements.push_back(entry);
-    }
-  }
-  if (verbose)
-    fprintf(stdout, "  Found %ld placements\n", placements.size());
-
-  //
   // Read in the image contrasts
   //
   std::vector<std::vector<float>> image_contrasts; // lower [min%, max%], upper [min%, max%]
@@ -958,69 +913,8 @@ int main(int argc, char **argv)
   }
   if (verbose)
     fprintf(stdout, "Found %ld contrast range%s to choose from.\n", image_contrasts.size(), image_contrasts.size() > 1 ? "s" : "");
-  float image_contrastx; // a single choice, value between  the two specified, something like 0.1
-  float image_contrasty; // a single choice
-  {
-    int idx = std::rand() % image_contrasts.size();
-    image_contrastx = image_contrasts[idx][0] + (((1.0f * std::rand()) / (1.0f * RAND_MAX)) * (image_contrasts[idx][1] - image_contrasts[idx][0]));
-    image_contrasty = image_contrasts[idx][2] + (((1.0f * std::rand()) / (1.0f * RAND_MAX)) * (image_contrasts[idx][3] - image_contrasts[idx][2]));
-    if (verbose)
-      fprintf(stdout, "Selected image contrast of %f %f\n", image_contrastx, image_contrasty);
-  }
+  float image_contrastx = 0.0f, image_contrasty = 1.0f; // chosen for every image
 
-  //
-  // Read in the colors
-  // TODO: check what happens if a variable is not there
-  std::vector<std::vector<float>> colors; // the background and pen color for the annotations
-  if (configFileExists)
-  {
-    pt::read_json(configfile_path.c_str(), root);
-    auto bounds = root.get_child("logic").get_child("colors").equal_range("");
-    for (auto iter = bounds.first; iter != bounds.second; ++iter)
-    {
-      std::string fname = iter->second.get_child("name").get_value<std::string>();
-      // now read the sizes for this font
-      auto bounds2 = iter->second.get_child("background_size").equal_range("");
-      std::vector<float> this_background_size;
-      for (auto iter2 = bounds2.first; iter2 != bounds2.second; ++iter2)
-      {
-        float val = iter2->second.get_value<float>();
-        this_background_size.push_back(val);
-      }
-      //
-      auto bounds3 = iter->second.get_child("background_color").equal_range("");
-      for (auto iter3 = bounds3.first; iter3 != bounds3.second; ++iter3)
-      {
-        float val = iter3->second.get_value<float>();
-        this_background_size.push_back(val);
-      }
-      //
-      auto bounds4 = iter->second.get_child("pen_color").equal_range("");
-      for (auto iter4 = bounds4.first; iter4 != bounds4.second; ++iter4)
-      {
-        float val = iter4->second.get_value<float>();
-        this_background_size.push_back(val);
-      }
-      // vary_percent
-      float vary_percent = iter->second.get_child("vary_percent").get_value<float>();
-      this_background_size.push_back(vary_percent);
-
-      /*auto bounds5 = iter->second.get_child("vary_percent").equal_range("");
-      for (auto iter5 = bounds5.first; iter5 != bounds4.second; ++iter5)
-      {
-        float val = iter5->second.get_value<float>();
-        this_background_size.push_back(val);
-      }*/
-      // if we don't have enough messages, skip attaching the array
-      colors.push_back(this_background_size);
-    }
-  }
-  if (verbose)
-    fprintf(stdout, "Found %ld color setting%s to choose from.\n", colors.size(), colors.size() > 1 ? "s" : "");
-  std::vector<float> color_background_size;  // a single choice, value between  the two specified, something like 0.1
-  std::vector<float> color_background_color; // a single choice
-  std::vector<float> color_pen_color;
-  float vary_percent;
 
   // we should find all DICOM files
   fprintf(stdout, "\n");
@@ -1071,12 +965,30 @@ int main(int argc, char **argv)
 
   // const char *filename = font_path.c_str(); /* first argument     */
   // std::map<std::string, std::vector<bbox_t>> boundingBoxes;
+  // the text layout of the configuration (text_scene.h)
+  json config_json = json::object();
+  if (configFileExists)
+  {
+    std::ifstream cf(configfile_path);
+    config_json = json::parse(cf);
+  }
+  scene::Scene text_scene(config_json, font_paths, font_sizes, face_indexes, verbose);
+  text_scene.randomText = randomTextU32;
+  if (markov_model_text_generation.num_states() > 0)
+  {
+    g_markov = &markov_model_text_generation;
+    text_scene.markovText = markovTextU32;
+  }
+
   json boundingBoxes = json::object();
   int bboxCounter = 0;
   for (int i = 0; i < target; i++)
   { // how many images
     fprintf(stdout, "[ create file %d/%d ]\r", i + 1, target);
     fflush(stdout);
+    // Seed every image from the random seed and its index: generating DICOM UIDs (libuuid) reseeds the C library
+    // random generator that std::rand() uses, which made runs with the same seed differ.
+    std::srand(random_seed + 1000003u * (unsigned)i);
     json bboxes = json::array(); // all the bounding boxes for the current image
     //
     // for every new DICOM image we randomize some things
@@ -1225,74 +1137,79 @@ int main(int argc, char **argv)
     // We should be able to do the same for png (16bit using libpng).
     //
 
-    // what is max and min here? (don't change by the overlay)
+    // The pixel buffer: 8 bit, 16 bit signed or 16 bit unsigned (unsigned data above 32767 was read as signed before).
+    scene::Canvas canvas;
+    canvas.data = buffer;
+    canvas.W = xmax;
+    canvas.H = ymax;
+    canvas.type = bitsAllocated == 8 ? scene::Canvas::U8
+                  : (pf.GetPixelRepresentation() == 1 ? scene::Canvas::I16 : scene::Canvas::U16);
+    if (bitsAllocated != 8 && bitsAllocated != 16)
+    {
+      fprintf(stderr, "Error: this bits allocated value is not supported %d.\n", bitsAllocated);
+      delete[] buffer;
+      continue;
+    }
+    // what is max and min here? Text and backgrounds stay in this range.
     float current_image_min_value, current_image_max_value;
     {
-      if (bitsAllocated == 16)
+      canvas.lo = -1e30;
+      canvas.hi = 1e30;
+      double mn = canvas.get(0), mx = mn;
+      for (long p = 1; p < (long)xmax * ymax; p++)
       {
-        signed short *bvals = (signed short *)buffer;
-        current_image_min_value = (float)bvals[0];
-        current_image_max_value = (float)bvals[0];
-        for (int p = 1; p < xmax * ymax; p++)
-        {
-          if (current_image_min_value > bvals[p])
-            current_image_min_value = bvals[p];
-          if (current_image_max_value < bvals[p])
-            current_image_max_value = bvals[p];
-        }
+        double v = canvas.get(p);
+        mn = std::min(mn, v);
+        mx = std::max(mx, v);
       }
-      else if (bitsAllocated == 8)
+      current_image_min_value = mn;
+      current_image_max_value = mx;
+      canvas.lo = mn;
+      canvas.hi = mx;
+      // flat images (e.g. an empty page): use a usable range for the text
+      if (bitsAllocated == 8 && canvas.hi - canvas.lo < 64)
+        canvas.lo = 0, canvas.hi = 255;
+      else if (canvas.hi - canvas.lo < 1)
+        canvas.hi = canvas.lo + 1000;
+    }
+
+    // a random contrast change for every image (before any text is drawn)
+    if (!image_contrasts.empty())
+    {
+      int idx = std::rand() % image_contrasts.size();
+      image_contrastx = image_contrasts[idx][0] + (((1.0f * std::rand()) / (1.0f * RAND_MAX)) * (image_contrasts[idx][1] - image_contrasts[idx][0]));
+      image_contrasty = image_contrasts[idx][2] + (((1.0f * std::rand()) / (1.0f * RAND_MAX)) * (image_contrasts[idx][3] - image_contrasts[idx][2]));
+      if (verbose)
+        fprintf(stdout, "  Selected image contrast of %f %f\n", image_contrastx, image_contrasty);
+      float span = current_image_max_value - current_image_min_value;
+      if (span == 0)
+        span = 1.0f;
+      float new_min = current_image_min_value + span * image_contrastx;
+      float new_max = current_image_max_value - span * (1.0f - image_contrasty);
+      for (long p = 0; p < (long)xmax * ymax; p++)
       {
-        unsigned char *bvals = (unsigned char *)buffer;
-        current_image_min_value = (float)bvals[0];
-        current_image_max_value = (float)bvals[0];
-        for (int p = 1; p < xmax * ymax; p++)
-        {
-          if (current_image_min_value > bvals[p])
-            current_image_min_value = bvals[p];
-          if (current_image_max_value < bvals[p])
-            current_image_max_value = bvals[p];
-        }
-      }
-      else
-      {
-        fprintf(stderr, "Error: this bits allocated value is not supported %d.\n", bitsAllocated);
-        continue;
+        float A = (canvas.get(p) - current_image_min_value) / span;
+        canvas.set(p, new_min + A * (new_max - new_min)); // clamped to the original range
       }
     }
 
-    // apply an image contrast change before using the buffer values
+    // draw the text of all placements (text_scene.h): lines, rotated/mirrored text, multi-line blocks.
+    // Backgrounds go into both images, the text only into buffer_text; the pair differs only in the text.
+    char *buffer_text = new char[len];
+    memcpy(buffer_text, buffer, len);
     {
-      float span = current_image_max_value - current_image_min_value;
-      if (span == 0) {
-        span = 1.0f;
-      }
-      if (bitsAllocated == 16)
-      {
-        signed short *bvals = (signed short *)buffer;
-        float new_min = current_image_min_value + ((span) * image_contrastx);
-        float new_max = current_image_max_value - ((span) * (1.0f - image_contrasty));
-        // fprintf(stdout, "new min: %f, new_max: %f (old %f %f)\n", new_min, new_max, current_image_min_value, current_image_max_value);
-        for (int p = 0; p < xmax * ymax; p++)
-        {
-          float A = (bvals[p] - current_image_min_value) / span;
-          float nv = new_min + (A * (new_max - new_min));
-          bvals[p] = (signed short)std::max(0.0f, std::min(nv, current_image_max_value));
-        }
-      }
-      else if (bitsAllocated == 8)
-      {
-        unsigned char *bvals = (unsigned char *)buffer;
-        float new_min = current_image_min_value + ((span) * image_contrastx);
-        float new_max = current_image_max_value - ((span) * (1.0f - image_contrasty));
-        // fprintf(stdout, "new min: %f, new_max: %f (old %f %f)\n", new_min, new_max, current_image_min_value, current_image_max_value);
-        for (int p = 0; p < xmax * ymax; p++)
-        {
-          float A = (bvals[p] - current_image_min_value) / (span);
-          float nv = new_min + (A * (new_max - new_min));
-          bvals[p] = (unsigned char)std::max(0.0f, std::min(nv, current_image_max_value));
-        }
-      }
+      scene::Canvas canvas_text = canvas;
+      canvas_text.data = buffer_text;
+      scene::FontChoice image_font;
+      image_font.path = font_path;
+      image_font.face = face_index;
+      image_font.size = font_size;
+      char name_buf[1024];
+      snprintf(name_buf, sizeof(name_buf) - 1, "%s%08d.%s", batch_string.c_str(), i, target_type == "dcm" ? "dcm" : "png");
+      json drawn = text_scene.draw(canvas_text, &canvas, image_font, twoclass,
+                                   boost::filesystem::path(files[pickImageIdx]).filename().string(), std::string(name_buf));
+      for (auto &b : drawn)
+        bboxes.push_back(b);
     }
 
     //
@@ -1321,8 +1238,26 @@ int main(int argc, char **argv)
 
     if (target_type == "dcm")
     {
+      // Write the contrast adjusted buffer (before any text is drawn), so that the image pair
+      // without_text/with_text differs only in the text. The with_text image is created the same way below.
+      gdcm::DataElement pixeldata_without(gdcm::Tag(0x7fe0, 0x0010));
+      pixeldata_without.SetByteValue(buffer, len);
+      gdcm::SmartPointer<gdcm::Image> im_without = new gdcm::Image;
+      im_without->SetNumberOfDimensions(2);
+      im_without->SetDimension(0, xmax);
+      im_without->SetDimension(1, ymax);
+      im_without->SetPhotometricInterpretation(change_image.GetPhotometricInterpretation());
+      im_without->GetPixelFormat().SetSamplesPerPixel(1);
+      im_without->GetPixelFormat().SetBitsAllocated(change_image.GetPixelFormat().GetBitsAllocated());
+      im_without->GetPixelFormat().SetBitsStored(change_image.GetPixelFormat().GetBitsStored());
+      im_without->GetPixelFormat().SetHighBit(change_image.GetPixelFormat().GetHighBit());
+      im_without->GetPixelFormat().SetPixelRepresentation(change_image.GetPixelFormat().GetPixelRepresentation());
+      im_without->SetSlope(change_image.GetSlope());
+      im_without->SetIntercept(change_image.GetIntercept());
+      im_without->SetDataElement(pixeldata_without);
+
       gdcm::ImageWriter writer2;
-      writer2.SetImage(change.GetOutput());
+      writer2.SetImage(*im_without);
       writer2.SetFile(reader.GetFile());
       snprintf(outputfilename, 1024 - 1, "%s/without_text/%s%08d.dcm", output.c_str(), batch_string.c_str(), i);
       writer2.SetFileName(outputfilename);
@@ -1384,468 +1319,10 @@ int main(int argc, char **argv)
     }
     // fprintf(stdout, "  dimensions: %d %d, len: %lu\n", xmax, ymax, len);
 
-    // lets do all the text placements
-    for (int placement = 0; placement < placements.size(); placement++)
-    {
-      {                                        // color setting by placement
-        int idx = std::rand() % colors.size(); // colors.size() should not be 0
-        if (verbose)
-          fprintf(stdout, "  Select color set %d, opacity of background: %.2f\n", idx, colors[idx][7]);
-        if (colors[idx].size() < 13) {
-          fprintf(stderr, "Error: selected a colors entry that does not all variable defined, cancel.\n");
-          exit(-1);
-        }
-        // size here is how much bigger the background is supposed to be compared to the bounding box of the text.
-        // we draw the image, draw the background and draw the text (in that order)
-        color_background_size = {colors[idx][0], colors[idx][1], colors[idx][2], colors[idx][3]};
-        // a size of 0,0,0,0 indicates that no background needs to be drawn (default normal mode, text is white)
-        color_background_color = {colors[idx][4], colors[idx][5], colors[idx][6], colors[idx][7]};
-        color_pen_color = {colors[idx][8], colors[idx][9], colors[idx][10], colors[idx][11]};
-        vary_percent = colors[idx][12];
-      }
-      if (verbose)
-        fprintf(stdout, "  Use placement: %d\n", placement);
-      float vx_min = placements[placement]["x"][0];
-      float vx_max = placements[placement]["x"][1];
-      float vx = vx_min + ((rand() * 1.0f) / (1.0f * RAND_MAX)) * (vx_max - vx_min);
-      float vy_min = placements[placement]["y"][0];
-      float vy_max = placements[placement]["y"][1];
-      float vy = vy_min + ((rand() * 1.0f) / (1.0f * RAND_MAX)) * (vy_max - vy_min);
-      int start_px, start_py;
-      bool neg_x = false;
-      bool neg_y = false;
-      if (vx >= 0)
-      {
-        start_px = std::floor(xmax * vx);
-      }
-      else
-      {
-        start_px = xmax - std::floor(xmax * -vx);
-        neg_x = true;
-      }
-      if (vy >= 0)
-      {
-        start_py = std::floor(ymax * vy);
-      }
-      else
-      {
-        start_py = ymax - std::floor(ymax * -vy);
-        neg_y = true;
-      }
-      // fprintf(stdout, "     %d %d\n", start_px, start_py);
-      int howmany_min = placements[placement]["how-many"][0];
-      int howmany_max = placements[placement]["how-many"][1];
-      int howmany = (rand() % (howmany_max - howmany_min)) + howmany_min;
+    // from here on the buffer is the image with text
+    memcpy(buffer, buffer_text, len);
+    delete[] buffer_text;
 
-      float repeat_spacingx = placements[placement]["repeat-spacing"][0];
-      float repeat_spacingy = placements[placement]["repeat-spacing"][1];
-      float repeat_spacing = repeat_spacingx + (1.0 * rand() / (1.0f * RAND_MAX)) *
-                                                   (repeat_spacingy - repeat_spacingx);
-      // fprintf(stdout, "repeat_spacing here is: %f (%f .. %f), repeat is: %d\n", repeat_spacing,
-      //        repeat_spacingx, repeat_spacingy, howmany);
-      // generate text more than once here
-      for (int text_lines = 0; text_lines < howmany; text_lines++)
-      {
-        memset(image_buffer, 0, HEIGHT * WIDTH);
-
-        int px = start_px;
-        int py = start_py + (neg_y ? -1 : 1) * (text_lines * font_size +
-                                                text_lines * (repeat_spacing * 0.5 * font_size));
-
-        int lengths_min = placements[placement]["lengths"][0];
-        int lengths_max = placements[placement]["lengths"][1];
-        font_length = (rand() % (lengths_max - lengths_min)) + lengths_min;
-        // fprintf(stdout, "FONTLENGTH IS: %d\n", font_length);
-
-        // use markov in case we have it
-        std::vector<std::u32string> text2print;
-        std::string text2printSTD;
-        if (markov_model_text_generation.num_states() > 0) {
-          text2printSTD = generateMarkovText(font_length, markov_model_text_generation);  
-        } else {
-          text2print = generateRandomText(font_length);
-        }
-        // char *text = strdup(text2print.c_str()); // print the text (no utf-8 here)
-        // json = (char *)"text";
-        // fprintf(stdout, "  text is now: \"%s\" ScalarType in DICOM: %s\n", text,
-        //        pf.GetScalarTypeAsString());
-        // if (argc == 4) {
-        //  json = argv[3];
-        //}
-        if (markov_model_text_generation.num_states() > 0) {
-          num_chars = text2printSTD.size();
-        } else {
-          num_chars = text2print.size(); // strlen(text);
-        }
-        angle = 0;                     // ( 25.0 / 360 ) * 3.14159 * 2;      /* use 25 degrees     */
-        target_height = HEIGHT;
-
-        error = FT_Init_FreeType(&library); /* initialize library */
-        /* error handling omitted */
-        if (error != 0)
-        {
-          fprintf(stderr,
-                  "Error: The freetype libbrary could not be initialized with this font.\n");
-          exit(-1);
-        }
-
-        error = FT_New_Face(library, filename, face_index, &face); /* create face object */
-        /* error handling omitted */
-        if (face == NULL)
-        {
-          fprintf(stderr, "Error: no face found, provide the filename of a ttf file...\n");
-          exit(-1);
-        }
-        // fprintf(stdout, "  number of face_index: %ld\n", face->num_faces);
-
-        /* use 50pt at 100dpi
-        FT_F26Dot6  char_width, in 1/64thh of points
-                    FT_F26Dot6  char_height, in 1/64th of points
-                    FT_UInt     horz_resolution, device resolution
-                    FT_UInt     vert_resolution, device resolution
-        */
-        float font_size_in_pixel = font_size;
-        error = FT_Set_Char_Size(face, font_size_in_pixel * 64, 0, 96, 0); /* set character size */
-        /* error handling omitted */
-        if (error != 0)
-        {
-          // try with the next font size
-          fprintf(stderr, "Warning: FT_Set_Char_Size returned error for size %d.\n", font_size);
-          continue;
-          //fprintf(stderr, "Error: FT_Set_Char_Size returned error.\n");
-          //exit(-1);
-        }
-
-        slot = face->glyph;
-
-        /* set up matrix */
-        matrix.xx = (FT_Fixed)(cos(angle) * 0x10000L);
-        matrix.xy = (FT_Fixed)(-sin(angle) * 0x10000L);
-        matrix.yx = (FT_Fixed)(sin(angle) * 0x10000L);
-        matrix.yy = (FT_Fixed)(cos(angle) * 0x10000L);
-
-        /* the pen position in 26.6 cartesian space coordinates; */
-        /* start at (300,200) relative to the upper left corner  */
-        pen.x = 1 * 64;
-        pen.y = (target_height - 20) * 64;
-
-        for (n = 0; n < num_chars; n++)
-        {
-          /* set transformation */
-          FT_Set_Transform(face, &matrix, &pen);
-
-          /* load glyph image into the slot (erase previous one) */
-          // unsigned long c = FT_Get_Char_Index(face, text2print[n]);
-          // error = FT_Load_Glyph(face, c, FT_LOAD_RENDER);
-
-          if (markov_model_text_generation.num_states() > 0) {
-            error = FT_Load_Char(face, text2printSTD[n], FT_LOAD_RENDER);
-          } else {
-            error = FT_Load_Char(face, text2print[n][0], FT_LOAD_RENDER);
-          }
-          if (error)
-            continue; /* ignore errors */
-
-          /* now, draw to our target surface (convert position) */
-          draw_bitmap(&slot->bitmap, slot->bitmap_left, target_height - slot->bitmap_top);
-
-          /* increment pen position */
-          pen.x += slot->advance.x;
-          pen.y += slot->advance.y;
-        }
-
-        // if (strcmp(json, "text") == 0) {
-        //  show_image();
-        //} // else {
-        //  show_json(text);
-        //}
-        FT_Done_Face(face);
-
-        // image min max is 0 .. 255
-        /*float pmi = image_buffer[0][0];
-        float pma = image_buffer[0][0];
-        for (int yi = 0; yi < HEIGHT; yi++) {
-          for (int xi = 0; xi < WIDTH; xi++) {
-            if (pmi > image_buffer[yi][xi]) pmi = image_buffer[yi][xi];
-            if (pma < image_buffer[yi][xi]) pma = image_buffer[yi][xi];
-          }
-        }
-        fprintf(stdout, "bitmap font min %f and max %f\n", pmi, pma); */
-        std::vector<int> boundingBox = {INT_MAX, INT_MAX, 0, 0}; // xmin, ymin, xmax, ymax
-
-        // if we have two class we need to decide here by chance if this box has text or not
-        bool leaveWithoutText = ((std::rand() % 2) == 0);
-        if (!twoclass)
-        {
-          leaveWithoutText = false;
-        }
-
-        // now copy the string in
-        if (bitsAllocated == 16)
-        {
-          signed short *bvals = (signed short *)buffer;
-          for (int yi = 0; yi < HEIGHT; yi++)
-          { // compute the bounding box
-            for (int xi = 0; xi < WIDTH; xi++)
-            {
-              if (image_buffer[yi][xi] == 0)
-                continue;
-              // I would like to copy the value from image over to
-              // the buffer. At some good location...
-              int newx = px + xi;
-              int newy = py + yi;
-              int idx = newy * xmax + newx;
-              if (newx < 0 || newx >= xmax || newy < 0 || newy >= ymax)
-                continue;
-              if (image_buffer[yi][xi] == 0)
-                continue;
-              if (newx < boundingBox[0])
-                boundingBox[0] = newx;
-              if (newy < boundingBox[1])
-                boundingBox[1] = newy;
-              if (newx >= boundingBox[2])
-                boundingBox[2] = newx;
-              if (newy >= boundingBox[3])
-                boundingBox[3] = newy;
-            }
-          }
-        }
-        else if (bitsAllocated == 8)
-        {
-          unsigned char *bvals = (unsigned char *)buffer;
-          for (int yi = 0; yi < HEIGHT; yi++)
-          { // compute the bounding box
-            for (int xi = 0; xi < WIDTH; xi++)
-            {
-              if (image_buffer[yi][xi] == 0)
-                continue;
-              // I would like to copy the value from image over to
-              // the buffer. At some good location...
-              int newx = px + xi;
-              int newy = py + yi;
-              int idx = newy * xmax + newx;
-              if (newx < 0 || newx >= xmax || newy < 0 || newy >= ymax)
-                continue;
-              if (image_buffer[yi][xi] == 0)
-                continue;
-              if (newx < boundingBox[0])
-                boundingBox[0] = newx;
-              if (newy < boundingBox[1])
-                boundingBox[1] = newy;
-              if (newx >= boundingBox[2])
-                boundingBox[2] = newx;
-              if (newy >= boundingBox[3])
-                boundingBox[3] = newy;
-            }
-          }
-        }
-        else
-        {
-          fprintf(stderr, "Warning: Found bitsAllocation that we don't support %d\n", bitsAllocated);
-          fflush(stderr);
-          exit(-1);
-        }
-
-        // draw the background
-        if (fabs(color_background_color[3]) > 1e-6)
-        {
-          // check if we should draw the background at all - might be
-          // that the color is transparent and we don't have to do anything here
-          // fprintf(stdout, "  Add a background %f %f %f %f for this text line.\n", color_background_color[0], color_background_color[1],
-          //        color_background_color[2], color_background_color[3]);
-          // we need to make the boundingBox from above larger by the color_background_size fields
-          float rnx1 = (1.0f * rand()) / (1.0f * RAND_MAX);
-          float rnx2 = (1.0f * rand()) / (1.0f * RAND_MAX);
-          float rny1 = (1.0f * rand()) / (1.0f * RAND_MAX);
-          float rny2 = (1.0f * rand()) / (1.0f * RAND_MAX);
-          std::vector<int> backgroundBoundingBox = {
-              (int)std::round(boundingBox[0] - (color_background_size[0] + rnx1 * (color_background_size[1] - color_background_size[0]))),
-              (int)std::round(boundingBox[1] - (color_background_size[2] + rny1 * (color_background_size[3] - color_background_size[2]))),
-              (int)std::round(boundingBox[2] + (color_background_size[0] + rnx2 * (color_background_size[1] - color_background_size[0]))),
-              (int)std::round(boundingBox[3] + (color_background_size[2] + rny2 * (color_background_size[3] - color_background_size[2])))};
-          // fprintf(stdout, "%d %d %d %d -> %d %d %d %d\n", boundingBox[0], boundingBox[1], boundingBox[2], boundingBox[3], backgroundBoundingBox[0],
-          //        backgroundBoundingBox[1], backgroundBoundingBox[2], backgroundBoundingBox[3]);
-          if (bitsAllocated == 16)
-          {
-            signed short *bvals = (signed short *)buffer;
-            for (int yi = 0; yi < ymax; yi++)
-            {
-              for (int xi = 0; xi < xmax; xi++)
-              {
-                if (xi < backgroundBoundingBox[0] || xi > backgroundBoundingBox[2] || yi < backgroundBoundingBox[1] || yi > backgroundBoundingBox[3])
-                  continue;
-                int newx = xi;
-                int newy = yi;
-                int idx = newy * xmax + newx;
-                if (newx < 0 || newx >= xmax || newy < 0 || newy >= ymax)
-                  continue;
-                // for the background color 255 means white (so max value), 0 mean black so min value
-                bvals[idx] = (signed short)std::max(
-                    0.0f, std::min(current_image_max_value, current_image_min_value + ((1.0f * color_background_color[0]) / (1.0f * 255) *
-                                                                                       (current_image_max_value - current_image_min_value))));
-              }
-            }
-          }
-          else if (bitsAllocated == 8)
-          {
-            unsigned char *bvals = (unsigned char *)buffer;
-            for (int yi = 0; yi < ymax; yi++)
-            {
-              for (int xi = 0; xi < xmax; xi++)
-              {
-                if (xi < backgroundBoundingBox[0] || xi > backgroundBoundingBox[2] || yi < backgroundBoundingBox[1] || yi > backgroundBoundingBox[3])
-                  continue;
-                int newx = xi;
-                int newy = yi;
-                int idx = newy * xmax + newx;
-                if (newx < 0 || newx >= xmax || newy < 0 || newy >= ymax)
-                  continue;
-                // for the background color 255 means white (so max value), 0 mean black so min value
-                bvals[idx] = (signed short)std::max(
-                    0.0f, std::min(current_image_max_value, current_image_min_value + ((1.0f * color_background_color[0]) / (1.0f * 255) *
-                                                                                       (current_image_max_value - current_image_min_value))));
-              }
-            }
-          }
-          else
-          {
-            fprintf(stderr, "Warning: bitAllocation unsupported %d.\n", bitsAllocated);
-          }
-        }
-
-        // draw the text
-        if (!leaveWithoutText)
-        {
-          // in order to scale the color by the vary_percent value we can reduce the alpha_blend value by the percentage relative to zero
-          // vary_percent is ment to have a uniform distribution between the max and (max-vary_percent)
-          float reduce_by = ((double) std::rand() / (RAND_MAX)) * (vary_percent/100.0f);
-          if (bitsAllocated == 16)
-          {
-            signed short *bvals = (signed short *)buffer;
-            for (int yi = 0; yi < HEIGHT; yi++)
-            {
-              for (int xi = 0; xi < WIDTH; xi++)
-              {
-                if (image_buffer[yi][xi] == 0)
-                  continue;
-                // I would like to copy the value from image over to
-                // the buffer. At some good location...
-                int newx = px + xi;
-                int newy = py + yi;
-                int idx = newy * xmax + newx;
-                if (newx < 0 || newx >= xmax || newy < 0 || newy >= ymax)
-                  continue;
-                if (image_buffer[yi][xi] == 0)
-                  continue;
-
-                // instead of blending we need to use a fixed overlay color
-                // we have image information between current_image_min_value and current_image_max_value
-                // we need to scale the image_buffer by those values.
-                float f = 0;
-                // float v = (f * bvals[idx]) + ((1.0 - f) * ((1.0 * image_buffer[yi][xi]) / 512.0 * current_image_max_value));
-                float v = (1.0f * image_buffer[yi][xi] / 255.0)-reduce_by; // 0 to 1 for color, could be inverted if we have a white background
-                // clamp to 0 to 1
-                v = std::max(0.0f, std::min(1.0f, v));
-                float w = 1.0f * bvals[idx] / current_image_max_value;
-                float alpha_blend = (v + w * (1.0f - v));
-                // should be random value now not exceeding (vary_percent/100)
-                if (color_pen_color[0] == 0)
-                { // instead of white on black do now black on white
-                  alpha_blend = 1.0f - v;
-                }
-
-                // fprintf(stdout, "%d %d: %d\n", xi, yi, bvals[idx]);
-                bvals[idx] = (signed short)std::max(
-                    0.0f, std::min(current_image_max_value, current_image_min_value + (alpha_blend) * (current_image_max_value - current_image_min_value)));
-                // fprintf(stdout, "%d %d: %d\n", xi, yi, bvals[idx]);
-              }
-            }
-          }
-          else if (bitsAllocated == 8)
-          {
-            unsigned char *bvals = (unsigned char *)buffer;
-            for (int yi = 0; yi < HEIGHT; yi++)
-            {
-              for (int xi = 0; xi < WIDTH; xi++)
-              {
-                if (image_buffer[yi][xi] == 0)
-                  continue;
-                // I would like to copy the value from image over to
-                // the buffer. At some good location...
-                int newx = px + xi;
-                int newy = py + yi;
-                int idx = newy * xmax + newx;
-                if (newx < 0 || newx >= xmax || newy < 0 || newy >= ymax)
-                  continue;
-                if (image_buffer[yi][xi] == 0)
-                  continue;
-
-                // instead of blending we need to use a fixed overlay color
-                // we have image information between current_image_min_value and current_image_max_value
-                // we need to scale the image_buffer by those values.
-                float f = 0;
-                // float v = (f * bvals[idx]) + ((1.0 - f) * ((1.0 * image_buffer[yi][xi]) / 512.0 * current_image_max_value));
-                float v = 1.0f * image_buffer[yi][xi] / 255.0; // 0 to 1 for color, could be inverted if we have a white background
-                float w = 1.0f * bvals[idx] / current_image_max_value;
-                float alpha_blend = (v + w * (1.0f - v));
-                if (color_pen_color[0] == 0)
-                { // instead of white on black do now black on white
-                  alpha_blend = 1.0f - v;
-                }
-
-                // fprintf(stdout, "%d %d: %d\n", xi, yi, bvals[idx]);
-                bvals[idx] = (signed short)std::max(
-                    0.0f, std::min(current_image_max_value, current_image_min_value + (alpha_blend) * (current_image_max_value - current_image_min_value)));
-                // fprintf(stdout, "%d %d: %d\n", xi, yi, bvals[idx]);
-              }
-            }
-          }
-        }
-        // we have a bounding box now for the text on this picture
-        if (boundingBox[0] == INT_MAX)
-        {
-          // makefprintf(stderr, "Warning: No bounding box found [%d].\n", i);
-          continue;
-        }
-        if (verbose)
-          fprintf(stdout, "  bounding box: %d %d %d %d\n", boundingBox[0], boundingBox[1],
-                  boundingBox[2], boundingBox[3]);
-        // bbox.insert(files[pickImageIdx].c_str()
-        json bbox = json::object();
-        std::ostringstream o;
-        std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t> conv;
-        for (int a = 0; a < text2print.size(); a++)
-        {
-          o << conv.to_bytes(text2print[a]);
-          // sprintf(str_buf, "%s%n", str_buf, text2print[a].c_str());
-          //  bbox.name += text2print[a].c_str();
-        }
-        // bbox["text"] = json::parse(text2print);
-        bbox["name"] = leaveWithoutText ? std::string("") : std::string(o.str());
-        bbox["xmin"] = boundingBox[0];
-        bbox["ymin"] = boundingBox[1];
-        bbox["xmax"] = boundingBox[2];
-        bbox["ymax"] = boundingBox[3];
-        bbox["x"] = (int)(boundingBox[0] + std::round((boundingBox[2] - boundingBox[0]) / 2)); // center of bounding box
-        bbox["y"] = (int)(boundingBox[1] + std::round((boundingBox[3] - boundingBox[1]) / 2));
-        bbox["width"] = (int)(std::round((boundingBox[2] - boundingBox[0]))); // why is this half the distance?
-        bbox["height"] = (int)(std::round((boundingBox[3] - boundingBox[1])));
-        bbox["imagewidth"] = xmax; // of the image
-        bbox["imageheight"] = ymax;
-        bbox["class"] = leaveWithoutText ? "background" : "text";
-        bbox["filename_source"] = boost::filesystem::path(files[pickImageIdx]).filename().string();
-        bbox["filename"] = boost::filesystem::path(outputfilename).filename().string();
-        bbox["draw_background_box"] = (fabs(color_background_color[3]) > 1e-6);
-
-        // we can also get bounding boxes that don't have an area (height or width == 0 due to rounding)
-        if (bbox["width"] < 1 || bbox["height"] < 1) // in pixel correct?
-          continue;
-        bboxes[bboxes.size()] = bbox;
-
-        // boundingBoxes.insert(std::pair<std::string, std::map<std::string, std::string>>(
-        //    (files[pickImageIdx] + bb_count).c_str(), bbox));
-      }
-    }
     // In rare cases none of the bounding boxes ever get written. We would still produce an output image,
     // so we need at least one empty mention of that image in the boundingBoxes file.
     if (bboxes.size() == 0)
@@ -1997,7 +1474,6 @@ int main(int argc, char **argv)
     }
     delete[] buffer;
   }
-  FT_Done_FreeType(library);
 
   // safe the boundingBoxes dataset now as well as a json
   // std::u32string res = boundingBoxes.dump(4);
