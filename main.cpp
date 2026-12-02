@@ -946,6 +946,19 @@ int main(int argc, char **argv)
   fprintf(stdout, "\n");
   std::vector<std::string> files = listFilesSTD(dicom_paths, true);
   fprintf(stdout, "\n");
+  if (files.empty())
+  {
+    if (dicom_paths.empty())
+      fprintf(stderr, "Error: no DICOM directory given, use --dicom <directory>.\n");
+    else
+    {
+      fprintf(stderr, "Error: no image files found in");
+      for (const std::string &p : dicom_paths)
+        fprintf(stderr, " \"%s\"", p.c_str());
+      fprintf(stderr, ".\n");
+    }
+    exit(-1);
+  }
   // fprintf(stdout, "found %'ld files\n", files.size());
 
   // We will generate images randomly --- but we could generate one for each as well.
@@ -1082,7 +1095,7 @@ int main(int argc, char **argv)
     }
     if (!foundDICOM)
     {
-      fprintf(stderr, "Error: I tried to find a DICOM image I could read. I could not... ");
+      fprintf(stderr, "Error: I tried to find a DICOM image I could read. I could not...\n");
       exit(-1);
     }
     else
