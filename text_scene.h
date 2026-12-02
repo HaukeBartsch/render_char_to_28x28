@@ -14,6 +14,8 @@
 //                     degrees from "tilt-angle" [min, max] (default [3, 30]) with a random sign; the ground truth box
 //                     is the axis-aligned box of the rotated text, its "angle" field the angle (0: not tilted)
 //     antialias       probability that the text is anti-aliased (default 1)
+//     letter-spacing  extra space between characters as a fraction of the font size (em) [min, max]: negative values
+//                     give tight, positive values wide text, e.g. [-0.1, 0.4] (default: --letter_spacing, else 0)
 //     probability     probability that the placement is used at all (default 1)
 //     colors          names of the color sets to choose from (default: all)
 //     outline         probability that a line gets an outline (text in a contrasting border, like annotations on
@@ -35,6 +37,7 @@
 //     columns         number of table columns [min, max] (default [2, 4])
 //     heading         probability of a heading in a larger font (heading-types, heading-scale)
 //     border, rules   probability of a frame around the block, of lines between table rows
+//     letter-spacing  as for lines, one value for the whole block
 //
 // "types" (logic.types) generate realistic text:
 //     {"name": "Date", "generator": "[0-3][0-9]\\.[01][0-9]\\.(19|20)[0-9][0-9]"}   pattern (or a list of patterns)
@@ -368,9 +371,15 @@ private:
 
 // Render one line horizontally. The bitmap spans the ascender to the descender of the font (plus ink outside of
 // it), so lines of the same font share a baseline. Characters the font does not have are replaced by similar ASCII
-// characters; "drawn" is the text as drawn.
+// characters; "drawn" is the text as drawn. letter_spacing is extra space between characters as a fraction of the
+// em (negative: tighter); every character still advances by at least one pixel.
+inline long letterSpacing26_6(FT_Face face, double letter_spacing)
+{
+  return std::lround(letter_spacing * face->size->metrics.x_ppem * 64.0);
+}
+
 inline bool renderLine(FT_Face face, double size_pt, const std::u32string &text, bool antialias, Bitmap &out,
-                       std::u32string &drawn, int *line_height = nullptr)
+                       std::u32string &drawn, int *line_height = nullptr, double letter_spacing = 0.0)
 {
   if (!face || !Fonts::setSize(face, size_pt))
     return false;
@@ -383,6 +392,7 @@ inline bool renderLine(FT_Face face, double size_pt, const std::u32string &text,
   long pen = 0; // 26.6
   FT_UInt prev = 0;
   bool kern = FT_HAS_KERNING(face);
+  long extra = letterSpacing26_6(face, letter_spacing), last_advance = 0;
   drawn.clear();
   static const char32_t fallback[] = U"aeioux";
   for (char32_t c : text)
@@ -396,6 +406,8 @@ inline bool renderLine(FT_Face face, double size_pt, const std::u32string &text,
       if (gi == 0)
         continue;
     }
+    if (!drawn.empty() && extra != 0)
+      pen += std::max(extra, 64 - last_advance); // between characters only, never backwards
     drawn.push_back(c);
     if (kern && prev && gi)
     {
@@ -404,6 +416,7 @@ inline bool renderLine(FT_Face face, double size_pt, const std::u32string &text,
       pen += d.x;
     }
     prev = gi;
+    last_advance = 0;
     FT_Int32 flags = FT_LOAD_RENDER | (antialias ? FT_LOAD_TARGET_NORMAL : (FT_LOAD_TARGET_MONO | FT_LOAD_MONOCHROME));
     if (FT_Load_Glyph(face, gi, flags) != 0)
       continue;
@@ -429,6 +442,7 @@ inline bool renderLine(FT_Face face, double size_pt, const std::u32string &text,
     if (g.w > 0 && g.h > 0)
       glyphs.push_back(std::move(g));
     pen += s->advance.x;
+    last_advance = s->advance.x;
   }
   if (glyphs.empty())
     return false;
@@ -453,19 +467,24 @@ inline bool renderLine(FT_Face face, double size_pt, const std::u32string &text,
   return true;
 }
 
-// width of a text in pixels (advances only)
-inline int measure(FT_Face face, double size_pt, const std::u32string &text)
+// width of a text in pixels (advances and letter spacing only)
+inline int measure(FT_Face face, double size_pt, const std::u32string &text, double letter_spacing = 0.0)
 {
   if (!face || !Fonts::setSize(face, size_pt))
     return 0;
-  long pen = 0;
+  long pen = 0, extra = letterSpacing26_6(face, letter_spacing), last_advance = 0;
+  bool first = true;
   for (char32_t c : text)
   {
     FT_UInt gi = FT_Get_Char_Index(face, c);
     if (gi == 0)
       gi = FT_Get_Char_Index(face, U'e');
+    if (!first && extra != 0)
+      pen += std::max(extra, 64 - last_advance);
+    first = false;
+    last_advance = 0;
     if (FT_Load_Glyph(face, gi, FT_LOAD_DEFAULT) == 0)
-      pen += face->glyph->advance.x;
+      pen += last_advance = face->glyph->advance.x;
   }
   return (int)(pen >> 6);
 }
@@ -826,6 +845,7 @@ struct FontChoice
   int face = 0;
   double size = 12; // points at 96 dpi
   bool bold = false;
+  double letter_spacing = 0; // extra space between characters, fraction of the em
 };
 
 struct FontSpec
@@ -909,6 +929,13 @@ public:
         placements.push_back({it.key(), it.value()});
   }
 
+  // default letter spacing range (fraction of the em) for placements without "letter-spacing" (--letter_spacing)
+  void setLetterSpacing(double lo, double hi)
+  {
+    letter_spacing_lo = std::min(lo, hi);
+    letter_spacing_hi = std::max(lo, hi);
+  }
+
   // random text when a placement has no (known) types
   std::u32string (*randomText)(int len) = nullptr;
   std::u32string (*markovText)(int len) = nullptr;
@@ -975,6 +1002,22 @@ private:
   bool twoclass = false;
   std::string current_placement, source_name, output_name;
   double tilt_angle = 0.0; // angle of the line being drawn (degrees, 0: not tilted)
+  double letter_spacing_lo = 0.0, letter_spacing_hi = 0.0;
+
+  // letter spacing for a line or block; draws a random number only for a range, so seeds stay reproducible
+  double pickLetterSpacing(const json &pl)
+  {
+    double lo = letter_spacing_lo, hi = letter_spacing_hi;
+    if (pl.contains("letter-spacing"))
+    {
+      const json &r = pl["letter-spacing"];
+      if (r.is_number())
+        lo = hi = r.get<double>();
+      else if (r.is_array() && r.size() >= 2)
+        lo = r[0].get<double>(), hi = r[1].get<double>();
+    }
+    return hi > lo ? lo + urand() * (hi - lo) : lo;
+  }
 
   FontChoice randomFont(const json &pl, int want_bold = -1)
   {
@@ -1140,6 +1183,7 @@ private:
     size_t slash = f.path.find_last_of('/');
     b["font"] = slash == std::string::npos ? f.path : f.path.substr(slash + 1);
     b["font_size"] = f.size;
+    b["letter_spacing"] = f.letter_spacing;
     b["transform"] = transform;
     b["angle"] = kind == "line" ? tilt_angle : 0.0;
     b["antialias"] = antialias;
@@ -1195,9 +1239,10 @@ private:
       std::u32string t = lineText(pl), drawn;
       if (t.empty())
         continue;
+      f.letter_spacing = pickLetterSpacing(pl);
       Bitmap bm;
       int line_h = 0;
-      if (!renderLine(face, f.size, t, antialias, bm, drawn, &line_h))
+      if (!renderLine(face, f.size, t, antialias, bm, drawn, &line_h, f.letter_spacing))
         continue;
       bm = transformBitmap(bm, transform);
       tilt_angle = 0.0;
@@ -1307,6 +1352,7 @@ private:
     if (!face || !Fonts::setSize(face, f.size))
       return;
     int line_h = std::max(1, (int)(face->size->metrics.height >> 6));
+    f.letter_spacing = pickLetterSpacing(pl);
     double spacing = urange(pl, "line-spacing", 1.0, 1.5);
     int pad = (int)std::lround(line_h * urange(pl, "padding", 0.3, 1.2));
     int x0 = block.x1 + pad, x1 = block.x2 - pad;
@@ -1325,7 +1371,7 @@ private:
       // shorten until it fits
       while (!s.empty())
       {
-        if (!renderLine(fc, font.size, s, antialias, bm, drawn, &lh))
+        if (!renderLine(fc, font.size, s, antialias, bm, drawn, &lh, font.letter_spacing))
           return 0;
         if (bm.w <= maxw)
           break;
@@ -1352,6 +1398,7 @@ private:
     if (urand() < pl.value("heading", 0.0))
     {
       FontChoice hf = (urand() < 0.6) ? randomFont(pl, 1) : f;
+      hf.letter_spacing = f.letter_spacing;
       hf.size = f.size * urange(pl, "heading-scale", 1.2, 1.8);
       std::u32string t = lineText(pl, "heading-types");
       if (!t.empty())
@@ -1388,7 +1435,7 @@ private:
         {
           size_t next = pending.find(U' ', pos + 1);
           std::u32string candidate = pending.substr(0, next == std::u32string::npos ? pending.size() : next);
-          if (measure(face, f.size, candidate) > x1 - x0 && !line.empty())
+          if (measure(face, f.size, candidate, f.letter_spacing) > x1 - x0 && !line.empty())
             break;
           line = candidate;
           pos = candidate.size();

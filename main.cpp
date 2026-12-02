@@ -173,7 +173,8 @@ enum optionIndex
   VERBOSE,
   BATCH,
   TWOCLASS,
-  MARKOV
+  MARKOV,
+  LETTERSPACING
 };
 const option::Descriptor usage[] = {
     {UNKNOWN, 0, "", "", option::Arg::None,
@@ -198,12 +199,18 @@ const option::Descriptor usage[] = {
     {VERBOSE, 0, "v", "verbose", Arg::None,
      "  --verbose, -v \tVerbose output."},
     {MARKOV, 0, "a", "markov", Arg::Required, "  --markov, -a \tA file with domain text. If this option is provided text in images will be generated from a Markov model trained on the text data."},
+    {LETTERSPACING, 0, "l", "letter_spacing", Arg::Required,
+     "  --letter_spacing, -l \tExtra space between characters as a fraction of the font size, a single value or a range \"min,max\" "
+     "(each line or block picks a random value in the range). Negative values give tight, positive values wide text, "
+     "e.g. -l -0.1,0.4 (default 0). A placement's \"letter-spacing\" in the config file takes precedence."},
     {TWOCLASS, 0, "m", "multiclass", Arg::None,
      "  --multiclass, -m \tProvide examples for text (\"text\") and for non-text (\"background\") objects. Default is that only bounding boxes for actual text are generated."},
     {UNKNOWN, 0, "", "", Arg::None,
      "\nExamples:\n"
      "  ./renderText -d data/LIDC-IDRI-0009 -c forwardModel.json \\\n"
      "               -o /tmp/bla -e png -t 100 -v -m\n"
+     "  ./renderText -d data/LIDC-IDRI-0009 -c forwardModel.json \\\n"
+     "               -o /tmp/bla -e png -t 100 --letter_spacing=-0.1,0.4\n"
      "  ./renderText --help\n"},
     {0, 0, 0, 0, 0, 0}};
 
@@ -568,6 +575,7 @@ int main(int argc, char **argv)
 
   int target = 1;
   bool verbose = false;
+  double letter_spacing_lo = 0.0, letter_spacing_hi = 0.0;
 
   for (option::Option *opt = options[UNKNOWN]; opt; opt = opt->next())
     std::cout << "Unknown option: " << std::string(opt->name, opt->namelen) << "\n";
@@ -692,6 +700,24 @@ int main(int argc, char **argv)
         exit(-1);
       }
       break;
+    case LETTERSPACING:
+    {
+      // "value" or "min,max"
+      std::string a = opt.arg ? opt.arg : "";
+      size_t comma = a.find(',');
+      char *end_lo = nullptr, *end_hi = nullptr;
+      std::string s_lo = a.substr(0, comma), s_hi = comma == std::string::npos ? s_lo : a.substr(comma + 1);
+      double lo = std::strtod(s_lo.c_str(), &end_lo), hi = std::strtod(s_hi.c_str(), &end_hi);
+      if (s_lo.empty() || s_hi.empty() || *end_lo != 0 || *end_hi != 0 || !std::isfinite(lo) || !std::isfinite(hi) ||
+          std::min(lo, hi) < -1.0 || std::max(lo, hi) > 5.0)
+      {
+        fprintf(stderr, "Error: --letter_spacing needs a number or a range \"min,max\" in [-1, 5] (fraction of the font size), got \"%s\"\n", a.c_str());
+        exit(-1);
+      }
+      letter_spacing_lo = std::min(lo, hi);
+      letter_spacing_hi = std::max(lo, hi);
+      break;
+    }
     case MARKOV:
       if (opt.arg) {
         // train the model
@@ -974,6 +1000,7 @@ int main(int argc, char **argv)
   }
   scene::Scene text_scene(config_json, font_paths, font_sizes, face_indexes, verbose);
   text_scene.randomText = randomTextU32;
+  text_scene.setLetterSpacing(letter_spacing_lo, letter_spacing_hi);
   if (markov_model_text_generation.num_states() > 0)
   {
     g_markov = &markov_model_text_generation;

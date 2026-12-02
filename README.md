@@ -223,10 +223,11 @@ The text drawing is in `text_scene.h` (the file header describes every option). 
   - `tilt`, `tilt-angle`: probability that a line is also rotated by a small angle, the angle range in degrees `[min, max]` (random sign; default `[3, 30]`); slanted initials and lead markers. The ground truth box is the axis-aligned box of the rotated text, the box field `angle` the angle.
   - `scatter`: `true` gives every line its own random position in the `x`/`y` ranges, its own alignment and transform; lines do not overlap text drawn before and stay inside the image (text anywhere in the image, not only at anchors).
   - `antialias`: the probability of anti-aliased text. Otherwise the text is drawn with hard pixel edges, as on many modality consoles.
+  - `letter-spacing`: extra space between characters as a fraction of the font size, a number or a range `[min, max]` (a random value for every line). Negative values give tight text, positive values wide text, e.g. `[-0.1, 0.4]`. The space is added between characters only; with very tight values a character still advances by at least one pixel. Without the key, the `--letter_spacing` command line option applies (default 0).
   - `probability` (the chance that a placement is used at all), `colors` (names of the color sets to use) and `sizes`.
 - **Placements of kind `"block"`:** rectangles filled with multi-line text, as on report pages, web pages and the panels of analysis software stored as screen captures, or measurement boxes on images.
   - Layouts `paragraph`, `list`, `table` (2–n columns, optional header row and rules between rows) and `labels` (key/value pairs).
-  - Optional heading in a larger or bold font, frame, padding and line spacing.
+  - Optional heading in a larger or bold font, frame, padding, line spacing and `letter-spacing` (one value for the whole block, used for word wrapping too).
   - A block is only placed where it does not cover text drawn before.
 - **`types`:** text that looks real instead of random characters.
   - `"generator"`: a pattern or a list of patterns, with `[a-z]` classes, `(a|b)` alternatives, `? * + {n} {n,m}`, `<Type>` references to other types and `\.` literals.
@@ -234,7 +235,7 @@ The text drawing is in `text_scene.h` (the file header describes every option). 
   - `"corpus"`: a text file. Word sequences follow the word pairs of the file, with `"words": [min, max]`.
   - A placement uses `types` (paragraphs and lists), `key-types`/`value-types` (tables and labels) and `heading-types`. Without types, random characters are drawn as before.
 
-Backgrounds, frames and table rules are drawn into both images of a pair. The text goes only into `with_text`, so the pair differs only in the text. Each text segment (a line or a table cell) is one entry in `boundingBoxes.json`: the box of the pixels that changed, with the text and new fields `placement`, `kind` (`line`, `block_paragraph`, `block_table`, ...), `font`, `font_size`, `transform` and `antialias`. The random contrast change is now chosen for every image, not once per run. Unsigned 16-bit images keep values above 32767.
+Backgrounds, frames and table rules are drawn into both images of a pair. The text goes only into `with_text`, so the pair differs only in the text. Each text segment (a line or a table cell) is one entry in `boundingBoxes.json`: the box of the pixels that changed, with the text and new fields `placement`, `kind` (`line`, `block_paragraph`, `block_table`, ...), `font`, `font_size`, `letter_spacing`, `transform` and `antialias`. The random contrast change is now chosen for every image, not once per run. Unsigned 16-bit images keep values above 32767.
 
 The RewritePixel evaluation (`RewritePixel/evaluation/make_text_configs.py`) writes three configurations with these options: text on medical images, screen captures of analysis software, and report and web pages.
 
@@ -285,6 +286,15 @@ Options:
   --batch, -b       A string prepended to the numbered files to allow for
                     repeated creation of samples without overwrite.
   --verbose, -v     Verbose output.
+  --markov, -a      A file with domain text. If this option is provided text in
+                    images will be generated from a Markov model trained on the
+                    text data.
+  --letter_spacing, -l Extra space between characters as a fraction of the font
+                    size, a single value or a range "min,max" (each line or
+                    block picks a random value in the range). Negative values
+                    give tight, positive values wide text, e.g. -l -0.1,0.4
+                    (default 0). A placement's "letter-spacing" in the config
+                    file takes precedence.
   --multiclass, -m  Provide examples for text ("text") and for non-text
                     ("background") objects. Default is that only bounding boxes
                     for actual text are generated.
@@ -292,6 +302,8 @@ Options:
 Examples:
   ./renderText -d data/LIDC-IDRI-0009 -c forwardModel.json \
                -o /tmp/bla -e png -t 100 -v -m
+  ./renderText -d data/LIDC-IDRI-0009 -c forwardModel.json \
+               -o /tmp/bla -e png -t 100 --letter_spacing=-0.1,0.4
   ./renderText --help
 ```
 
